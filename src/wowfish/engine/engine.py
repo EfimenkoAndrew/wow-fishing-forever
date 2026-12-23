@@ -85,6 +85,24 @@ class FishingEngine:
         self.matcher = matcher
         self.search = IconSearch(self.matcher, self.threshold) if self.matcher else None
         self._sweeping = True
+        # Seed from the persisted measurement (written after the first good
+        # calibration): skips the slow full-window sweep on later runs. The
+        # seeded size is still verified every cast and the full sweep runs
+        # again if it stops matching.
+        if (
+            self.search is None
+            and 18 <= cfg.vision.icon_size_px <= 127
+            and 0 < cfg.vision.icon_threshold <= 1
+        ):
+            try:
+                seeded_matcher = self._matcher_factory(cfg.vision.icon_size_px)
+            except Exception:  # a bad size must never stop the run  # noqa: BLE001
+                seeded_matcher = None
+            if seeded_matcher is not None:
+                self.matcher = seeded_matcher
+                self.threshold = cfg.vision.icon_threshold
+                self.search = IconSearch(seeded_matcher, self.threshold)
+                self._sweeping = False
         self.zone = zone  # where a new gear is looked for; the GUI narrows it while running
         self.skip_keypresses = False  # the Fish tab's checkbox: no lures or food for now
         # The live picture: the newest one only, replaced every `preview_s` (0 = never). Whoever
@@ -406,7 +424,14 @@ class FishingEngine:
             self._icon_timeouts += 1
             if self._icon_timeouts >= RESWEEP_AFTER_TIMEOUTS:
                 self._sweeping = True
-            self._miss(f"No gear icon: {detail}" if detail else "No gear icon over the bobber")
+            did = f"No gear icon: {detail}" if detail else "No gear icon over the bobber"
+            if self.search is not None and not self._sweeping:
+                # the icon size is known and it did not show: a real failed cast
+                self._miss(did)
+            else:
+                # still measuring the icon size: this timeout is calibration
+                # lag, not a fish that got away - recast without a miss
+                self._pause_then_idle(did)
 
     def _note_candidate(self, m: IconMatch | None) -> None:
         if m is not None and m.score > 0:
@@ -430,6 +455,23 @@ class FishingEngine:
         self._sweeping = False
         self._before_cast = None  # a whole frame: not kept once the measurement is settled
         self._emit(ev.Calibrated(self._t(), int(cal.icon_size_px), float(cal.score)))
+        # Persist the measurement: the next run starts at this size instead of
+        # re-running the slow sweep (see the __init__ seeding).
+        try:
+            from dataclasses import replace
+            from wowfish.config import save_config
+
+            vision = replace(
+                self.cfg.vision,
+                icon_size_px=int(cal.icon_size_px),
+                icon_threshold=float(self.threshold),
+            )
+            self.cfg = replace(self.cfg, vision=vision)
+            save_config(self.cfg)
+        except Exception as e:  # persisting is best-effort  # noqa: BLE001
+            from loguru import logger
+
+            logger.warning("could not persist the icon measurement: {}", e)
 
     def _found(self, frame: np.ndarray, m: Any) -> None:
         self._icon_xy = (m.x, m.y)

@@ -24,9 +24,7 @@ _LINE_RE = re.compile(r"\(at line (\d+), column \d+\)")
 # Settings from older releases: still accepted in a config file, and ignored without a warning.
 RETIRED_KEYS = {
     ("audio", "capture"),
-    ("vision", "icon_size_px"),
     ("vision", "icon_native_size"),
-    ("vision", "icon_threshold"),
     # the one lure became the [[game.keypress]] list; load_config converts a lure still set
     ("game", "lure_key"),
     ("game", "lure_minutes"),
@@ -67,6 +65,11 @@ class GameConfig:
 @dataclass(frozen=True)
 class VisionConfig:
     match_width: int = 1920
+    # Persisted icon measurement, written back after the first successful
+    # calibration: the next run starts with this size instead of re-running
+    # the slow full-window sweep on its first cast. 0 = measure again.
+    icon_size_px: int = 0
+    icon_threshold: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -326,6 +329,8 @@ def _validate(path: Path, cfg: Config) -> None:
         raise ConfigError(path, f"game.keypress[{n}].{problem}")
     v, a = cfg.vision, cfg.audio
     check(v.match_width >= 320, "vision.match_width", "must be at least 320")
+    check(0 <= v.icon_size_px <= 127, "vision.icon_size_px", "must be 0 (auto) or 12..127")
+    check(0.0 <= v.icon_threshold <= 1.0, "vision.icon_threshold", "must be in [0, 1]")
     check(0.0 < a.bite_threshold <= 1.0, "audio.bite_threshold", "must be in (0, 1]")
     check(a.refractory_s >= 0.0, "audio.refractory_s", "must be 0 or positive")
     r = cfg.run
