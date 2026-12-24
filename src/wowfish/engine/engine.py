@@ -42,6 +42,7 @@ RESWEEP_AFTER_TIMEOUTS = 2  # icon timeouts in a row before the next cast measur
 JUMP_LANDING_S = (1.0, 1.5)  # Fishing cannot be cast mid-air; wait this long after a jump
 QUIT_WAIT_S = 30.0  # away from an inn, /quit counts down 20 s before the game closes
 MEASURE_AFTER_S = 1.5  # the bobber needs this long to land; no icon is measured sooner
+MAX_FALSE_PRESSES = 2  # false bites on one cast before the bot waits it out silently
 FOCUS_WAIT_S = 1.0  # how long a focus request gets before it counts as turned down
 QUIT_TRIES = 3  # quit key presses before giving up on closing the game
 USER_PAUSE = "paused by you; nothing is pressed until Resume"
@@ -137,6 +138,7 @@ class FishingEngine:
         self._focus_token: object | None = None  # ...and this is what had it
         self._t_cast = 0.0
         self._t_interact = 0.0
+        self._false_presses = 0
         self._icon_xy: tuple[int, int] | None = None
         self._icon_size = 0
         self._misses = 0
@@ -360,6 +362,7 @@ class FishingEngine:
         )  # fmt: skip
         self._t_cast = now
         self._candidate, self._scan_ended_after, self._scan_in_time = None, 0.0, False
+        self._false_presses = 0
         self._measure_note = ""
         if self.search is not None:
             self.search.reset()
@@ -508,6 +511,11 @@ class FishingEngine:
                 self._pause(State.WAIT_BITE)
                 return
             key = self.cfg.game.interact_key
+            if self._false_presses >= MAX_FALSE_PRESSES:
+                # Ambient audio keeps matching (a lowered bite_threshold or
+                # another player's splash) but pressing again would just spam
+                # "You have no target": wait out this cast silently.
+                return
             self._press(key, "bite")
             self._t_interact = self._clock()
             self._last_box_grab = -math.inf
@@ -540,6 +548,21 @@ class FishingEngine:
             return
         if now - self._t_interact > self.cfg.run.loot_timeout_s:
             self._emit(ev.Timeout(self._t(), "loot", self.cfg.run.loot_timeout_s))
+            if now - self._t_cast <= self.cfg.run.cast_timeout_s:
+                # The gear icon is still there and the cast window is still
+                # open: this press hit no fish (a false bite, or the game
+                # answered "You have no target"). The cast is alive - keep
+                # waiting for a real splash instead of recasting it away.
+                self._false_presses += 1
+                clear = getattr(self.audio, "clear", None)
+                if clear is not None:
+                    clear()  # drop the latched audio so a real bite can fire
+                self._change(
+                    State.WAIT_BITE,
+                    "Interact found no fish; the cast is still alive",
+                    "Waiting for a splash; will press g when I hear one",
+                )
+                return
             self._miss("The bobber did not go away after Interact")
 
     # -- timed keypresses (lures, food, buffs) -------------------------------------------------
