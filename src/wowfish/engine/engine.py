@@ -43,6 +43,16 @@ JUMP_LANDING_S = (1.0, 1.5)  # Fishing cannot be cast mid-air; wait this long af
 QUIT_WAIT_S = 30.0  # away from an inn, /quit counts down 20 s before the game closes
 MEASURE_AFTER_S = 1.5  # the bobber needs this long to land; no icon is measured sooner
 MAX_FALSE_PRESSES = 2  # false bites on one cast before the bot waits it out silently
+
+
+def _parse_config_doc(path: "Any") -> "Any":
+    """Parse the user's config file, or start a new document if it's absent or broken."""
+    import tomlkit
+
+    try:
+        return tomlkit.parse(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return tomlkit.document()
 FOCUS_WAIT_S = 1.0  # how long a focus request gets before it counts as turned down
 QUIT_TRIES = 3  # quit key presses before giving up on closing the game
 USER_PAUSE = "paused by you; nothing is pressed until Resume"
@@ -465,18 +475,22 @@ class FishingEngine:
         self._before_cast = None  # a whole frame: not kept once the measurement is settled
         self._emit(ev.Calibrated(self._t(), int(cal.icon_size_px), float(cal.score)))
         # Persist the measurement: the next run starts at this size instead of
-        # re-running the slow sweep (see the __init__ seeding).
+        # re-running the slow sweep (see the __init__ seeding). Only the two
+        # vision keys are touched - everything else in the user's config
+        # (keys, thresholds, behavior) stays exactly as they wrote it.
         try:
-            from dataclasses import replace
-            from wowfish.config import save_config
+            from loguru import logger
+            from wowfish.config import paths
 
-            vision = replace(
-                self.cfg.vision,
-                icon_size_px=int(cal.icon_size_px),
-                icon_threshold=float(self.threshold),
-            )
-            self.cfg = replace(self.cfg, vision=vision)
-            save_config(self.cfg)
+            path = paths.config_file()
+            doc = _parse_config_doc(path)
+            vision = doc.get("vision")
+            if not isinstance(vision, dict):
+                vision = tomlkit.table()
+                doc["vision"] = vision
+            vision["icon_size_px"] = int(cal.icon_size_px)
+            vision["icon_threshold"] = float(self.threshold)
+            path.write_text(tomlkit.dumps(doc), encoding="utf-8")
         except Exception as e:  # persisting is best-effort  # noqa: BLE001
             from loguru import logger
 
