@@ -43,6 +43,8 @@ JUMP_LANDING_S = (1.0, 1.5)  # Fishing cannot be cast mid-air; wait this long af
 QUIT_WAIT_S = 30.0  # away from an inn, /quit counts down 20 s before the game closes
 MEASURE_AFTER_S = 1.5  # the bobber needs this long to land; no icon is measured sooner
 MAX_FALSE_PRESSES = 2  # false bites on one cast before the bot waits it out silently
+AMBIENT_MARGIN = 0.08  # a bite must score this far above the cast's ambient peak
+ABSOLUTE_BITE = 0.70   # ...unless it clears this absolute floor outright
 
 
 def _parse_config_doc(path: "Any") -> "Any":
@@ -160,6 +162,7 @@ class FishingEngine:
         self._visual_diff = 0.0
         self._last_box_pos = None   # where the previous crop was taken
         self._last_visual_bite = -math.inf
+        self._ambient_peak = 0.0    # this cast's loudest ambient (non-bite) match
         self._last_listen = 0.0
         self._last_scores_sent = 0.0
         self._best_heard: tuple[str, float] = ("", -1.0)  # best clip score since the icon was found
@@ -379,6 +382,7 @@ class FishingEngine:
         self._false_presses = 0
         self._prev_gray = None  # a new cast's box must not diff against the old cast's water
         self._last_box_pos = None
+        self._ambient_peak = 0.0
         self._measure_note = ""
         if self.search is not None:
             self.search.reset()
@@ -559,6 +563,16 @@ class FishingEngine:
             return
         if bites:
             bite = bites[0]
+            if (
+                bite.score < self._ambient_peak + AMBIENT_MARGIN
+                and bite.score < ABSOLUTE_BITE
+            ):
+                # Ambient water can match the clips at 0.5+ when game volume
+                # is low; this score is not clearly above the cast's noise
+                # peak, so it is remembered as noise, not announced as a bite.
+                self._ambient_peak = max(self._ambient_peak, bite.score)
+                return
+            self._ambient_peak = max(self._ambient_peak, bite.score)
             self.stats = ev.Stats(
                 self._t(), self.stats.casts, self.stats.catches, self.stats.misses,
                 self.stats.bites_heard + 1, self._elapsed(),
