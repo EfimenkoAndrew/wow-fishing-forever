@@ -88,6 +88,11 @@ class RunConfig:
     pause_max_s: float = 2.0
     key_hold_ms: int = 60
     background: bool = False  # fish while another window has focus, borrowing it per fish
+    # Silent-splash fallback: the splash sound is positional and can be too
+    # quiet to hear; watch the water box around the icon and reel on the
+    # visual ripple instead.
+    visual_bite: bool = True
+    visual_diff_threshold: float = 22.0  # mean frame diff in the icon box
 
 
 @dataclass(frozen=True)

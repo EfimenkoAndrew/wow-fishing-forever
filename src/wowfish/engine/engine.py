@@ -146,6 +146,10 @@ class FishingEngine:
         self._last_audio: float | None = None
         self._audio_frames = 0
         self._last_stats = 0.0
+        self._prev_gray = None      # visual splash detection: previous icon-box crop
+        self._visual_diff = 0.0
+        self._last_box_pos = None   # where the previous crop was taken
+        self._last_visual_bite = -math.inf
         self._last_listen = 0.0
         self._last_scores_sent = 0.0
         self._best_heard: tuple[str, float] = ("", -1.0)  # best clip score since the icon was found
@@ -363,6 +367,8 @@ class FishingEngine:
         self._t_cast = now
         self._candidate, self._scan_ended_after, self._scan_in_time = None, 0.0, False
         self._false_presses = 0
+        self._prev_gray = None  # a new cast's box must not diff against the old cast's water
+        self._last_box_pos = None
         self._measure_note = ""
         if self.search is not None:
             self.search.reset()
@@ -493,7 +499,50 @@ class FishingEngine:
             f"Waiting for a splash; will press {self.cfg.game.interact_key} when I hear one",
         )
 
+    def _press_interact(self, did: str) -> bool:
+        """Press the Interact key for a reel; False when the game isn't ready."""
+        if self._stop or self._user_paused:
+            return False
+        if not self._ready_to_press():
+            self._pause(State.WAIT_BITE)
+            return False
+        if self._false_presses >= MAX_FALSE_PRESSES:
+            # Ambient audio keeps matching (a lowered bite_threshold or
+            # another player's splash) but pressing again would just spam
+            # "You have no target": wait out this cast silently.
+            return False
+        key = self.cfg.game.interact_key
+        self._press(key, "bite")
+        self._t_interact = self._clock()
+        self._last_box_grab = -math.inf
+        self._change(
+            State.INTERACT,
+            did,
+            "Waiting for the bobber to go away so Auto Loot can finish",
+        )
+        return True
+
     def _wait_bite(self, now: float, bites: list[Any]) -> None:
+        if (
+            not bites
+            and self.cfg.run.visual_bite
+            and self._visual_diff >= self.cfg.run.visual_diff_threshold
+            and now - self._last_visual_bite >= 3.0
+        ):
+            # Silent splash: the eye saw the ripple even though the ear heard
+            # nothing. Positional audio can attenuate the splash to nothing.
+            self._last_visual_bite = now
+            self.stats = ev.Stats(
+                self._t(), self.stats.casts, self.stats.catches, self.stats.misses,
+                self.stats.bites_heard + 1, self._elapsed(),
+            )  # fmt: skip
+            self._emit(ev.BiteHeard(self._t(), "vision", float(self._visual_diff)))
+            if self.behavior.skip_bite():
+                self._miss("Let this bite go on purpose")
+                return
+            self._wait(0.3)  # the bobber must resurface before the reel
+            self._press_interact(f"Visual splash (no sound, diff {self._visual_diff:.0f}), pressed {self.cfg.game.interact_key}")
+            return
         if bites:
             bite = bites[0]
             self.stats = ev.Stats(
@@ -505,24 +554,8 @@ class FishingEngine:
                 self._miss("Let this bite go on purpose")
                 return
             self._wait(self.behavior.reaction_s())
-            if self._stop or self._user_paused:
-                return
-            if not self._ready_to_press():
-                self._pause(State.WAIT_BITE)
-                return
-            key = self.cfg.game.interact_key
-            if self._false_presses >= MAX_FALSE_PRESSES:
-                # Ambient audio keeps matching (a lowered bite_threshold or
-                # another player's splash) but pressing again would just spam
-                # "You have no target": wait out this cast silently.
-                return
-            self._press(key, "bite")
-            self._t_interact = self._clock()
-            self._last_box_grab = -math.inf
-            self._change(
-                State.INTERACT,
-                f"Heard the splash ({bite.score:.2f}), pressed {key}",
-                "Waiting for the bobber to go away so Auto Loot can finish",
+            self._press_interact(
+                f"Heard the splash ({bite.score:.2f}), pressed {self.cfg.game.interact_key}",
             )
             return
         seen = self._track(now)
@@ -606,6 +639,20 @@ class FishingEngine:
         x0, y0, x1, y1 = Region.around(x, y, w, h, 0.10).to_box(w, h)
         box: Box = (x0, y0, x1 - x0, y1 - y0)
         crop = self.capturer.grab(box)
+        # visual splash detection on the same crop: the ripple around the
+        # bobber spikes the frame diff. A moved box would diff everything, so
+        # only compare crops taken at the same spot.
+        if self.cfg.run.visual_bite:
+            import cv2
+
+            gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            if self._last_box_pos == (x0, y0) and self._prev_gray is not None \
+                    and self._prev_gray.shape == gray.shape:
+                self._visual_diff = float(np.abs(gray - self._prev_gray).mean())
+            else:
+                self._visual_diff = 0.0
+            self._prev_gray = gray
+            self._last_box_pos = (x0, y0)
         m = self.matcher.match(crop, full_width=w)
         if m.accepted(self.threshold):
             self._icon_xy = (x0 + m.x, y0 + m.y)
