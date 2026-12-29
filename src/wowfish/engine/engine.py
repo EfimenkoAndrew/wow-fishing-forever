@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import queue
 import random
 import time
@@ -55,6 +56,14 @@ def _parse_config_doc(path: "Any") -> "Any":
         return tomlkit.parse(path.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001
         return tomlkit.document()
+
+
+def replace_config_run_background(cfg: "Any", background: bool) -> "Any":
+    """Return cfg with run.background forced to `background` (used where the
+    focus juggling background mode needs cannot work)."""
+    from dataclasses import replace
+
+    return replace(cfg, run=replace(cfg.run, background=background))
 FOCUS_WAIT_S = 1.0  # how long a focus request gets before it counts as turned down
 QUIT_TRIES = 3  # quit key presses before giving up on closing the game
 USER_PAUSE = "paused by you; nothing is pressed until Resume"
@@ -86,6 +95,20 @@ class FishingEngine:
     ) -> None:
         self.cfg = cfg
         self.window = window
+        if cfg.run.background and os.environ.get("WAYLAND_DISPLAY"):
+            # Background fishing steals focus per bite and returns it via
+            # X11 focus calls; on Wayland (COSMIC included) X11 focus
+            # requests are ignored, so the return never happens and the game
+            # keeps the focus, freezing the user's desktop. Fall back to
+            # pausing instead of juggling focus.
+            from loguru import logger
+
+            logger.warning(
+                "background fishing is unsupported on Wayland (focus cannot be "
+                "returned to other windows); the bot will pause instead of "
+                "stealing focus - keep the game focused"
+            )
+            cfg = replace_config_run_background(cfg, False)
         self.capturer = capturer
         self.input = input_device
         self.audio = audio_source
